@@ -24,6 +24,7 @@ button:focus-visible{outline:3px solid #ffb400;outline-offset:2px}
 .stats span{font-size:13px;color:var(--mut)}
 canvas{width:100%;height:220px;display:block;background:var(--zone);border-radius:10px}
 .err{background:#ffe3e3;color:#7a0000;padding:12px;border-radius:10px;margin-top:16px;display:none}
+details{margin-top:16px;font-size:13px;color:var(--mut)}pre{white-space:pre-wrap;font-size:12px}
 footer{color:var(--mut);font-size:13px;margin-top:16px}
 </style>
 </head>
@@ -41,15 +42,24 @@ footer{color:var(--mut);font-size:13px;margin-top:16px}
   </div>
   <canvas id="c"></canvas>
   <div class="err" id="err"></div>
+  <details><summary>Dnevnik povezave</summary><pre id="log"></pre></details>
   <footer>Graf: zadnjih 10 minut (meritev vsaki 2 s). Deluje v Bluefy na iPhonu ter v Chromu ali Edgu na PC/Mac.</footer>
 </main>
 <script>
 {
-const ESS = 0x181A, TEMP = 0x2A6E, MAX = 300;
+const ESS = '0000181a-0000-1000-8000-00805f9b34fb', TEMP = '00002a6e-0000-1000-8000-00805f9b34fb', MAX = 300;
 const $ = id => document.getElementById(id);
 let dev = null, chr = null, pts = [], last = 0, want = false;
 
 function err(m){ const e=$('err'); e.textContent=m; e.style.display=m?'block':'none'; }
+let step = '';
+function log(m){ const l=$('log'); l.textContent += new Date().toLocaleTimeString() + '  ' + m + '\n'; }
+function why(e){
+  if (e == null) return 'neznana napaka';
+  if (typeof e === 'string') return e;
+  return [e.name, e.message, e.code !== undefined ? 'koda ' + e.code : ''].filter(Boolean).join(': ') || String(e);
+}
+function onChange(e){ onValue(e.target.value); }
 function status(m){ $('st').textContent=m; }
 
 function onValue(dv){
@@ -70,6 +80,7 @@ async function connect(){
   if (!navigator.bluetooth){ err('Ta brskalnik ne podpira Web Bluetooth. Na iPhonu uporabi aplikacijo Bluefy, na računalniku Chrome ali Edge.'); return; }
   try {
     if (!dev){
+      step = 'izbira naprave'; log(step);
       dev = await navigator.bluetooth.requestDevice({
         filters: [{services: [ESS]}, {namePrefix: 'PAN1782'}],
         optionalServices: [ESS]
@@ -78,17 +89,25 @@ async function connect(){
     }
     want = true;
     status('Povezujem z ' + (dev.name || 'napravo') + '…');
+    step = 'povezava (GATT connect)'; log(step + ' z ' + dev.name);
     const srv = await dev.gatt.connect();
+    step = 'iskanje servisa 0x181A'; log(step);
     const svc = await srv.getPrimaryService(ESS);
+    step = 'iskanje karakteristike 0x2A6E'; log(step);
+    if (chr) chr.removeEventListener('characteristicvaluechanged', onChange);
     chr = await svc.getCharacteristic(TEMP);
-    chr.addEventListener('characteristicvaluechanged', e => onValue(e.target.value));
-    onValue(await chr.readValue());
+    chr.addEventListener('characteristicvaluechanged', onChange);
+    step = 'vklop obvestil (notify)'; log(step);
     await chr.startNotifications();
     status('Povezano: ' + (dev.name || 'naprava'));
     $('btn').textContent = 'Prekini';
+    log('povezano, čakam meritve');
+    try { step = 'branje vrednosti'; onValue(await chr.readValue()); } catch(e){ log('branje ni uspelo (ni nujno): ' + why(e)); }
   } catch(e){
     status('Ni povezano');
-    if (e.name !== 'NotFoundError') err('Napaka: ' + e.message);
+    document.querySelector('details').open = true;
+    log('NAPAKA pri koraku »' + step + '«: ' + why(e));
+    if (!(e && e.name === 'NotFoundError')) err('Napaka pri koraku »' + step + '«: ' + why(e));
   }
 }
 
