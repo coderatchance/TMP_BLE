@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="sl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PAN1782 temperatura</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0a0d18,#eef2ff);--mut:light-dark(#5a6275,#9aa3bd);--acc:#1240e0;--zone:light-dark(#eef2ff,#141a2e)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,system-ui,"Segoe UI",sans-serif}
+header{background:var(--acc);color:#fff;padding:14px 18px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{margin:0;font-size:20px;font-weight:600}
+main{max-width:720px;margin:0 auto;padding:18px}
+button{font:inherit;font-weight:600;min-height:44px;padding:0 20px;border-radius:10px;border:0;background:#fff;color:var(--acc);cursor:pointer}
+button:focus-visible{outline:3px solid #ffb400;outline-offset:2px}
+#st{font-size:14px;opacity:.9}
+.big{text-align:center;padding:28px 0 8px}
+#t{font-size:clamp(72px,24vw,140px);font-weight:700;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+#t small{font-size:.35em;font-weight:500;color:var(--mut)}
+#age{color:var(--mut);font-size:14px;margin-top:8px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:20px 0}
+.stats div{background:var(--zone);border-radius:10px;padding:10px;text-align:center}
+.stats b{display:block;font-size:22px;font-variant-numeric:tabular-nums}
+.stats span{font-size:13px;color:var(--mut)}
+canvas{width:100%;height:220px;display:block;background:var(--zone);border-radius:10px}
+.err{background:#ffe3e3;color:#7a0000;padding:12px;border-radius:10px;margin-top:16px;display:none}
+footer{color:var(--mut);font-size:13px;margin-top:16px}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>PAN1782 · TMP1826</h1><div id="st">Ni povezano</div></div>
+  <button id="btn">Poveži</button>
+</header>
+<main>
+  <div class="big"><div id="t">--.--<small> °C</small></div><div id="age">Pritisni Poveži in izberi PAN1782-TMP1826</div></div>
+  <div class="stats">
+    <div><span>Min</span><b id="mn">–</b></div>
+    <div><span>Povprečje</span><b id="av">–</b></div>
+    <div><span>Max</span><b id="mx">–</b></div>
+  </div>
+  <canvas id="c"></canvas>
+  <div class="err" id="err"></div>
+  <footer>Graf: zadnjih 10 minut (meritev vsaki 2 s). Deluje v Bluefy na iPhonu ter v Chromu ali Edgu na PC/Mac.</footer>
+</main>
+<script>
+{
+const ESS = 0x181A, TEMP = 0x2A6E, MAX = 300;
+const $ = id => document.getElementById(id);
+let dev = null, chr = null, pts = [], last = 0, want = false;
+
+function err(m){ const e=$('err'); e.textContent=m; e.style.display=m?'block':'none'; }
+function status(m){ $('st').textContent=m; }
+
+function onValue(dv){
+  const c = dv.getInt16(0, true) / 100;
+  pts.push({t: Date.now(), v: c});
+  if (pts.length > MAX) pts.shift();
+  last = Date.now();
+  $('t').innerHTML = c.toFixed(2) + '<small> °C</small>';
+  const vs = pts.map(p => p.v);
+  $('mn').textContent = Math.min(...vs).toFixed(2);
+  $('mx').textContent = Math.max(...vs).toFixed(2);
+  $('av').textContent = (vs.reduce((a,b)=>a+b,0)/vs.length).toFixed(2);
+  draw();
+}
+
+async function connect(){
+  err('');
+  if (!navigator.bluetooth){ err('Ta brskalnik ne podpira Web Bluetooth. Na iPhonu uporabi aplikacijo Bluefy, na računalniku Chrome ali Edge.'); return; }
+  try {
+    if (!dev){
+      dev = await navigator.bluetooth.requestDevice({
+        filters: [{services: [ESS]}, {namePrefix: 'PAN1782'}],
+        optionalServices: [ESS]
+      });
+      dev.addEventListener('gattserverdisconnected', onDisc);
+    }
+    want = true;
+    status('Povezujem z ' + (dev.name || 'napravo') + '…');
+    const srv = await dev.gatt.connect();
+    const svc = await srv.getPrimaryService(ESS);
+    chr = await svc.getCharacteristic(TEMP);
+    chr.addEventListener('characteristicvaluechanged', e => onValue(e.target.value));
+    onValue(await chr.readValue());
+    await chr.startNotifications();
+    status('Povezano: ' + (dev.name || 'naprava'));
+    $('btn').textContent = 'Prekini';
+  } catch(e){
+    status('Ni povezano');
+    if (e.name !== 'NotFoundError') err('Napaka: ' + e.message);
+  }
+}
+
+function onDisc(){
+  $('btn').textContent = 'Poveži';
+  if (want){ status('Povezava izgubljena, ponovno povezujem…'); setTimeout(() => want && connect(), 1500); }
+  else status('Ni povezano');
+}
+
+$('btn').addEventListener('click', () => {
+  if (dev && dev.gatt.connected){ want = false; dev.gatt.disconnect(); }
+  else connect();
+});
+
+setInterval(() => {
+  if (!last) return;
+  const s = Math.round((Date.now() - last) / 1000);
+  $('age').textContent = s < 4 ? 'Živo' : 'Zadnja meritev pred ' + s + ' s';
+}, 1000);
+
+const cv = $('c');
+function draw(){
+  const w = cv.clientWidth, h = cv.clientHeight, r = devicePixelRatio || 1;
+  cv.width = w * r; cv.height = h * r;
+  const g = cv.getContext('2d'); g.scale(r, r);
+  const ink = getComputedStyle(document.body).color;
+  g.font = '12px system-ui'; g.fillStyle = ink; g.globalAlpha = .6;
+  if (pts.length < 2){ g.fillText('Graf se izriše po nekaj meritvah', 12, 22); return; }
+  let lo = Math.min(...pts.map(p=>p.v)), hi = Math.max(...pts.map(p=>p.v));
+  if (hi - lo < 0.5){ const m = (hi+lo)/2; lo = m - .25; hi = m + .25; }
+  const L = 44, R = 10, T = 12, B = 22;
+  const t0 = pts[0].t, t1 = pts[pts.length-1].t;
+  const x = t => L + (w-L-R) * (t1===t0 ? 1 : (t-t0)/(t1-t0));
+  const y = v => T + (h-T-B) * (1 - (v-lo)/(hi-lo));
+  g.strokeStyle = ink; g.globalAlpha = .15; g.lineWidth = 1;
+  for (let i=0;i<=4;i++){ const v = lo + (hi-lo)*i/4, yy = y(v);
+    g.beginPath(); g.moveTo(L,yy); g.lineTo(w-R,yy); g.stroke();
+    g.globalAlpha = .6; g.fillText(v.toFixed(2), 4, yy+4); g.globalAlpha = .15; }
+  g.globalAlpha = .6;
+  const mins = Math.round((t1-t0)/60000*10)/10;
+  g.fillText('pred ' + mins + ' min', L, h-6);
+  g.textAlign = 'right'; g.fillText('zdaj', w-R, h-6);
+  g.globalAlpha = 1; g.strokeStyle = '#1240e0'; g.lineWidth = 2.5; g.lineJoin = 'round';
+  g.beginPath(); pts.forEach((p,i) => i ? g.lineTo(x(p.t),y(p.v)) : g.moveTo(x(p.t),y(p.v))); g.stroke();
+}
+const ro = new ResizeObserver(draw); ro.observe(cv);
+}
+</script>
+</body>
+</html>
